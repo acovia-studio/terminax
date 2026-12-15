@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"acovia.net/terminax/internal/auth"
 	"acovia.net/terminax/internal/core"
 	filepkg "acovia.net/terminax/internal/files"
 )
@@ -132,5 +133,105 @@ func TestFileAPI(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sub")); !os.IsNotExist(err) {
 		t.Fatalf("sub still exists: %v", err)
+	}
+}
+
+func TestFileWriteConfigReloads(t *testing.T) {
+	server, _ := newTestServer(t)
+	dataDir := server.App.DataDir
+	if _, err := server.App.Manager.Create(core.Instance{Name: "cfg", StartCommand: "true", WorkingDir: dataDir}); err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Handler()
+	login := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "admin", "password": "correct horse"})
+	cookie := sessionCookie(login)
+	if cookie == nil {
+		t.Fatal("login failed")
+	}
+
+	// Saving auth.json must reload credentials immediately.
+	authPath := filepath.Join(dataDir, auth.FileName)
+	originalAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var users map[string]auth.User
+	if err := json.Unmarshal(originalAuth, &users); err != nil {
+		t.Fatal(err)
+	}
+	users["second"] = users["admin"]
+	updatedAuth, err := json.Marshal(users)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=auth.json", string(updatedAuth), cookie); recorder.Code != http.StatusOK {
+		t.Fatalf("write auth.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "second", "password": "correct horse"}); recorder.Code != http.StatusOK {
+		t.Fatalf("login with user from saved auth.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// An invalid auth.json is rejected and the previous file restored.
+	before, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=auth.json", "{broken", cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("invalid auth.json write = %d %s", recorder.Code, recorder.Body.String())
+	}
+	after, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("invalid auth.json was not reverted: %q", after)
+	}
+	if recorder := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "second", "password": "correct horse"}); recorder.Code != http.StatusOK {
+		t.Fatalf("login after reverted auth.json = %d", recorder.Code)
+	}
+
+	// Saving instances.json must apply the new instance list immediately.
+	instancesPath := filepath.Join(dataDir, core.InstancesFileName)
+	originalInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk struct {
+		Instances []core.Instance `json:"instances"`
+	}
+	if err := json.Unmarshal(originalInstances, &disk); err != nil {
+		t.Fatal(err)
+	}
+	disk.Instances = append(disk.Instances, core.Instance{Name: "hot", StartCommand: "true", WorkingDir: dataDir})
+	updatedInstances, err := json.Marshal(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=instances.json", string(updatedInstances), cookie); recorder.Code != http.StatusOK {
+		t.Fatalf("write instances.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	state := perform(handler, http.MethodGet, "/api/state", nil, cookie)
+	if state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"name":"hot"`) {
+		t.Fatalf("state after instances.json save = %d %s", state.Code, state.Body.String())
+	}
+
+	// An invalid instances.json is rejected, reverted and leaves state intact.
+	beforeInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=instances.json", "{broken", cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("invalid instances.json write = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterInstances) != string(beforeInstances) {
+		t.Fatalf("invalid instances.json was not reverted")
+	}
+	state = perform(handler, http.MethodGet, "/api/state", nil, cookie)
+	if state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"name":"hot"`) {
+		t.Fatalf("state after reverted instances.json = %d %s", state.Code, state.Body.String())
 	}
 }

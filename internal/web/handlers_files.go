@@ -8,8 +8,11 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 
+	"acovia.net/terminax/internal/auth"
+	"acovia.net/terminax/internal/core"
 	"acovia.net/terminax/internal/files"
 )
 
@@ -52,11 +55,65 @@ func writeFilesError(w http.ResponseWriter, err error) {
 	case errors.Is(err, os.ErrInvalid):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, os.ErrPermission):
-		writeError(w, http.StatusForbidden, err)
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "permission denied: the file is read-only or locked",
+			"code":  "permission",
+		})
 	default:
 		log.Printf("[ERROR] %v", err)
 		writeError(w, http.StatusInternalServerError, err)
 	}
+}
+
+// isConfigFile reports whether rel names one of the server configuration files
+// inside the data directory.
+func (s *Server) isConfigFile(directory, rel string) bool {
+	clean, err := files.Clean(rel)
+	if err != nil || (clean != auth.FileName && clean != core.InstancesFileName) {
+		return false
+	}
+	dirInfo, err := os.Stat(directory)
+	if err != nil {
+		return false
+	}
+	dataInfo, err := os.Stat(s.App.DataDir)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(dirInfo, dataInfo)
+}
+
+// reloadConfig applies a file API change that touched auth.json or
+// instances.json. When the new configuration is rejected, revert restores the
+// previous file so the disk and the running server stay in sync.
+func (s *Server) reloadConfig(directory, rel string, revert func()) error {
+	if !s.isConfigFile(directory, rel) {
+		return nil
+	}
+	if err := s.App.Reload(); err != nil {
+		if revert != nil {
+			revert()
+		}
+		return fmt.Errorf("configuration was not applied, change reverted: %w", err)
+	}
+	return nil
+}
+
+func readConfigFile(directory, rel string) ([]byte, os.FileMode, bool) {
+	clean, err := files.Clean(rel)
+	if err != nil || clean == "" {
+		return nil, 0, false
+	}
+	full := filepath.Join(directory, filepath.FromSlash(clean))
+	info, err := os.Stat(full)
+	if err != nil {
+		return nil, 0, false
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return nil, 0, false
+	}
+	return data, info.Mode().Perm(), true
 }
 
 func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +143,7 @@ func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
-	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
+	s.withWorkspace(w, r, func(workspace *files.Workspace, directory string) {
 		data, err := io.ReadAll(io.LimitReader(r.Body, files.MaxEditSize+1))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -96,8 +153,28 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 			writeFilesError(w, files.ErrTooLarge)
 			return
 		}
-		if err := workspace.Write(r.URL.Query().Get("path"), string(data)); err != nil {
+		path := r.URL.Query().Get("path")
+		var previous []byte
+		var previousMode os.FileMode
+		hadPrevious := false
+		if s.isConfigFile(directory, path) {
+			previous, previousMode, hadPrevious = readConfigFile(directory, path)
+		}
+		if err := workspace.Write(path, string(data)); err != nil {
 			writeFilesError(w, err)
+			return
+		}
+		err = s.reloadConfig(directory, path, func() {
+			if hadPrevious {
+				if writeErr := workspace.Write(path, string(previous)); writeErr == nil {
+					_ = workspace.Chmod(path, previousMode)
+				}
+			} else {
+				_ = workspace.Delete(path)
+			}
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeOK(w)
@@ -118,9 +195,16 @@ func (s *Server) handleFileCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("kind must be file or dir"))
 		return
 	}
-	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
+	s.withWorkspace(w, r, func(workspace *files.Workspace, directory string) {
 		if err := workspace.Create(request.Path, request.Kind == "dir"); err != nil {
 			writeFilesError(w, err)
+			return
+		}
+		err := s.reloadConfig(directory, request.Path, func() {
+			_ = workspace.Delete(request.Path)
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeOK(w)
@@ -128,9 +212,27 @@ func (s *Server) handleFileCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
-	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		if err := workspace.Delete(r.URL.Query().Get("path")); err != nil {
+	s.withWorkspace(w, r, func(workspace *files.Workspace, directory string) {
+		path := r.URL.Query().Get("path")
+		var previous []byte
+		var previousMode os.FileMode
+		hadPrevious := false
+		if s.isConfigFile(directory, path) {
+			previous, previousMode, hadPrevious = readConfigFile(directory, path)
+		}
+		if err := workspace.Delete(path); err != nil {
 			writeFilesError(w, err)
+			return
+		}
+		err := s.reloadConfig(directory, path, func() {
+			if hadPrevious {
+				if writeErr := workspace.Write(path, string(previous)); writeErr == nil {
+					_ = workspace.Chmod(path, previousMode)
+				}
+			}
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeOK(w)
@@ -142,9 +244,20 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &request) {
 		return
 	}
-	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
+	s.withWorkspace(w, r, func(workspace *files.Workspace, directory string) {
 		if err := workspace.Rename(request.From, request.To); err != nil {
 			writeFilesError(w, err)
+			return
+		}
+		touched := request.To
+		if s.isConfigFile(directory, request.From) {
+			touched = request.From
+		}
+		err := s.reloadConfig(directory, touched, func() {
+			_ = workspace.Rename(request.To, request.From)
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeOK(w)
@@ -206,9 +319,16 @@ func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &request) {
 		return
 	}
-	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
+	s.withWorkspace(w, r, func(workspace *files.Workspace, directory string) {
 		if err := workspace.Copy(request.From, request.To); err != nil {
 			writeFilesError(w, err)
+			return
+		}
+		err := s.reloadConfig(directory, request.To, func() {
+			_ = workspace.Delete(request.To)
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeOK(w)
