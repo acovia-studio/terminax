@@ -12,7 +12,10 @@ import (
 	"acovia.net/terminax/internal/atomicfile"
 )
 
-const instancesFile = "instances.json"
+// InstancesFileName is the instance definitions file inside the data directory.
+const InstancesFileName = "instances.json"
+
+const instancesFile = InstancesFileName
 
 var errManagerClosed = fmt.Errorf("%w: manager is closed", ErrInvalid)
 

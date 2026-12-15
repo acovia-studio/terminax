@@ -197,9 +197,12 @@ func (p *process) wait(cmd *exec.Cmd, output *os.File, outputDone <-chan struct{
 	p.mu.Lock()
 	p.cmd = nil
 	p.pid = 0
+	stoppedByUser := p.state == StateStopping
 	p.state = StateStopped
 	p.exitError = ""
-	if err != nil {
+	if stoppedByUser {
+		p.addLineLocked("sys", "stopped")
+	} else if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
 			p.exitError = fmt.Sprintf("exit code %d", exitErr.ExitCode())
