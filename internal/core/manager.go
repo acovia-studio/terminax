@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,8 +63,16 @@ func loadInstances(dir string) (map[string]Instance, error) {
 		return nil, fmt.Errorf("read %s: %w", instancesFile, err)
 	}
 	var disk diskFile
-	if err := json.Unmarshal(data, &disk); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&disk); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", instancesFile, err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse %s: unexpected trailing data: %v", instancesFile, err)
+	}
+	if disk.Instances == nil {
+		return nil, fmt.Errorf("parse %s: missing \"instances\" list", instancesFile)
 	}
 	for _, instance := range disk.Instances {
 		instance.normalize()

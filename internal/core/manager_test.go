@@ -233,3 +233,90 @@ func TestManagerRejectsStartAfterShutdown(t *testing.T) {
 		t.Fatalf("start after shutdown error = %v", err)
 	}
 }
+
+func TestLoadInstancesRejectsUnknownFields(t *testing.T) {
+	dir := t.TempDir()
+	manager, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Create(Instance{Name: "alpha", StartCommand: "echo hi"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, instancesFile), []byte(`{"instances":[],"extra":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Reload(); err == nil {
+		t.Fatal("Reload accepted instances.json with an unknown field")
+	}
+	statuses := manager.Statuses()
+	if len(statuses) != 1 || statuses[0].Name != "alpha" {
+		t.Fatalf("failed reload changed instances: %+v", statuses)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("Open accepted instances.json with an unknown field")
+	}
+}
+
+func TestLoadInstancesRequiresInstancesKey(t *testing.T) {
+	dir := t.TempDir()
+	manager, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Create(Instance{Name: "alpha", StartCommand: "echo hi"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, content := range []string{`{"instance":[]}`, `{}`} {
+		if err := os.WriteFile(filepath.Join(dir, instancesFile), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.Reload(); err == nil {
+			t.Fatalf("Reload accepted %s without instances key", content)
+		}
+		statuses := manager.Statuses()
+		if len(statuses) != 1 || statuses[0].Name != "alpha" {
+			t.Fatalf("failed reload for %s changed instances: %+v", content, statuses)
+		}
+		if _, err := Open(dir); err == nil {
+			t.Fatalf("Open accepted %s without instances key", content)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, instancesFile), []byte(`{"instances":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Reload(); err != nil {
+		t.Fatalf("Reload of empty instances = %v", err)
+	}
+	if statuses := manager.Statuses(); len(statuses) != 0 {
+		t.Fatalf("statuses after empty reload = %+v", statuses)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open of empty instances = %v", err)
+	}
+	if statuses := reopened.Statuses(); len(statuses) != 0 {
+		t.Fatalf("reopened statuses = %+v", statuses)
+	}
+
+	missing, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open with missing instances.json = %v", err)
+	}
+	if statuses := missing.Statuses(); len(statuses) != 0 {
+		t.Fatalf("missing file statuses = %+v", statuses)
+	}
+}
+
+func TestLoadInstancesRejectsTrailingData(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, instancesFile), []byte(`{"instances":[]}{"instances":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("Open accepted trailing data in instances.json")
+	}
+}
