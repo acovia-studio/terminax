@@ -147,10 +147,12 @@
 				return;
 			}
 			var text = input.value;
-			input.value = "";
-			if (text !== "") {
-				consoleHistory.add(item.name, text);
+			if (text === "") {
+				input.focus();
+				return;
 			}
+			input.value = "";
+			consoleHistory.add(item.name, text);
 			api(instancePath(item.name, "/input"), {
 				method: "POST",
 				body: JSON.stringify({ text: text })
