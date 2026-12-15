@@ -22,8 +22,13 @@
 
 		var files = initialFiles();
 		var entry = initialEntry();
-		var editor = { path: "" };
+		var editor = { path: "", eol: "\n" };
 		var permissions = { path: "" };
+		var entryRequest = 0;
+		var deleteRequest = 0;
+		var editorRequest = 0;
+		var permissionsRequest = 0;
+		var detailsRequest = 0;
 
 		var entryDialog = document.getElementById("entry-dialog");
 		var fileDeleteDialog = document.getElementById("file-delete-dialog");
@@ -327,6 +332,10 @@
 			fileMenu.style.top = Math.max(8, top) + "px";
 		}
 
+		function isPermissionError(error) {
+			return !!error && (error.code === "permission" || error.status === 403);
+		}
+
 		function showFileError(error) {
 			if (!error || error.status === 401) {
 				return;
@@ -336,15 +345,18 @@
 					? tr("ui.file_binary")
 					: error.code === "too_large"
 						? tr("ui.file_too_large")
-						: error.message;
+						: isPermissionError(error)
+							? tr("ui.file_permission_denied")
+							: error.message;
 			toast(message, "error");
 		}
 
 		function showFileDetails(path) {
 			var instanceName = state.selected;
+			var request = ++detailsRequest;
 			api(instancePath(instanceName, "/files/details?path=" + encodeURIComponent(path)))
 				.then(function (data) {
-					if (state.selected !== instanceName) {
+					if (state.selected !== instanceName || state.view !== "instance-files" || request !== detailsRequest) {
 						return;
 					}
 					var file = data.file || {};
@@ -371,7 +383,11 @@
 						fileDetailsDialog.showModal();
 					}
 				})
-				.catch(showFileError);
+				.catch(function (error) {
+					if (state.selected === instanceName && state.view === "instance-files" && request === detailsRequest) {
+						showFileError(error);
+					}
+				});
 		}
 
 		function downloadFile(path) {
@@ -395,9 +411,10 @@
 
 		function openPermissionsDialog(path) {
 			var instanceName = state.selected;
+			var request = ++permissionsRequest;
 			api(instancePath(instanceName, "/files/details?path=" + encodeURIComponent(path)))
 				.then(function (data) {
-					if (state.selected !== instanceName) {
+					if (state.selected !== instanceName || state.view !== "instance-files" || request !== permissionsRequest) {
 						return;
 					}
 					var file = data.file || {};
@@ -411,6 +428,7 @@
 						input.value = file.permissions || "";
 					}
 					setDialogError("#permissions-error", "");
+					setDisabled("#permissions-save", false);
 					if (permissionsDialog) {
 						permissionsDialog.showModal();
 						if (input) {
@@ -419,7 +437,11 @@
 						}
 					}
 				})
-				.catch(showFileError);
+				.catch(function (error) {
+					if (state.selected === instanceName && state.view === "instance-files" && request === permissionsRequest) {
+						showFileError(error);
+					}
+				});
 		}
 
 		function closePermissionsDialog() {
@@ -433,6 +455,7 @@
 			if (!instanceName || !permissions.path || !input) {
 				return;
 			}
+			var request = ++permissionsRequest;
 			setDialogError("#permissions-error", "");
 			setDisabled("#permissions-save", true);
 			api(instancePath(instanceName, "/files/mode"), {
@@ -443,17 +466,22 @@
 					if (state.selected !== instanceName) {
 						return;
 					}
-					closePermissionsDialog();
+					if (request === permissionsRequest) {
+						closePermissionsDialog();
+					}
 					toast(tr("ui.file_permissions_changed"), "success");
 					loadFiles(files.path);
 				})
 				.catch(function (failure) {
-					if (state.selected === instanceName) {
-						setDialogError("#permissions-error", failure.message);
+					if (state.selected === instanceName && request === permissionsRequest) {
+						var message = isPermissionError(failure) ? tr("ui.file_permission_denied") : failure.message;
+						setDialogError("#permissions-error", message);
 					}
 				})
 				.finally(function () {
-					setDisabled("#permissions-save", false);
+					if (request === permissionsRequest) {
+						setDisabled("#permissions-save", false);
+					}
 				});
 		}
 
@@ -493,13 +521,15 @@
 			if (!instanceName) {
 				return;
 			}
+			var request = ++editorRequest;
 			api(instancePath(instanceName, "/file?path=" + encodeURIComponent(path)))
 				.then(function (data) {
-					if (state.selected !== instanceName) {
+					if (state.selected !== instanceName || state.view !== "instance-files" || request !== editorRequest) {
 						return;
 					}
 					var file = data.file || {};
 					editor.path = file.path || path;
+					editor.eol = String(file.content || "").indexOf("\r\n") >= 0 ? "\r\n" : "\n";
 					setDialogError("#file-editor-error", "");
 					var pathNode = $("#file-editor-path");
 					if (pathNode) {
@@ -522,10 +552,9 @@
 					}
 				})
 				.catch(function (error) {
-					if (state.selected !== instanceName) {
-						return;
+					if (state.selected === instanceName && state.view === "instance-files" && request === editorRequest) {
+						showFileError(error);
 					}
-					showFileError(error);
 				});
 		}
 
@@ -539,27 +568,37 @@
 			if (!instanceName || !editor.path) {
 				return;
 			}
+			var request = ++editorRequest;
 			setDialogError("#file-editor-error", "");
 			setDisabled("#file-editor-save", true);
+			var text = $("#file-editor-text").value;
+			if (editor.eol === "\r\n") {
+				text = text.replace(/\r?\n/g, "\r\n");
+			}
 			apiRaw(instancePath(instanceName, "/file?path=" + encodeURIComponent(editor.path)), {
 				method: "PUT",
 				headers: { "Content-Type": "text/plain; charset=utf-8" },
-				body: $("#file-editor-text").value
+				body: text
 			})
 				.then(function () {
 					if (state.selected !== instanceName) {
 						return;
 					}
-					closeFileEditor();
+					if (request === editorRequest) {
+						closeFileEditor();
+					}
 					toast(tr("ui.file_saved"), "success");
 				})
 				.catch(function (failure) {
-					if (state.selected === instanceName) {
-						setDialogError("#file-editor-error", failure.message);
+					if (state.selected === instanceName && request === editorRequest) {
+						var message = isPermissionError(failure) ? tr("ui.file_permission_denied") : failure.message;
+						setDialogError("#file-editor-error", message);
 					}
 				})
 				.finally(function () {
-					setDisabled("#file-editor-save", false);
+					if (request === editorRequest) {
+						setDisabled("#file-editor-save", false);
+					}
 				});
 		}
 
@@ -606,6 +645,7 @@
 
 		function showEntryDialog(nextEntry, value) {
 			entry = nextEntry;
+			entryRequest += 1;
 			var form = $("#entry-form");
 			if (!form) {
 				return;
@@ -616,6 +656,7 @@
 				input.value = value;
 			}
 			setDialogError("#entry-error", "");
+			setDisabled("#entry-confirm", false);
 			syncEntryDialog();
 			if (entryDialog) {
 				entryDialog.showModal();
@@ -658,6 +699,7 @@
 			if (!instanceName) {
 				return;
 			}
+			var token = ++entryRequest;
 			var nameInput = $("#entry-name");
 			var entryName = nameInput ? nameInput.value.trim() : "";
 			setDisabled("#entry-confirm", true);
@@ -698,7 +740,9 @@
 					if (state.selected !== instanceName) {
 						return;
 					}
-					closeEntryDialog();
+					if (token === entryRequest) {
+						closeEntryDialog();
+					}
 					toast(tr(successKey), "success");
 					loadFiles(files.path);
 				})
@@ -706,16 +750,21 @@
 					if (state.selected !== instanceName) {
 						return;
 					}
-					setDialogError("#entry-error", failure.message);
+					if (token === entryRequest) {
+						setDialogError("#entry-error", failure.message);
+					}
 					loadFiles(files.path);
 				})
 				.finally(function () {
-					setDisabled("#entry-confirm", false);
+					if (token === entryRequest) {
+						setDisabled("#entry-confirm", false);
+					}
 				});
 		}
 
 		function openFileDeleteDialog(paths) {
 			files.deleting = paths;
+			deleteRequest += 1;
 			var name = $("#file-delete-name");
 			var title = $("#file-delete-title");
 			if (name) {
@@ -726,6 +775,7 @@
 				title.textContent = tr(paths.length === 1 ? "ui.file_delete_title" : "ui.file_delete_selected_title");
 			}
 			setDialogError("#file-delete-error", "");
+			setDisabled("#file-delete-confirm", false);
 			if (fileDeleteDialog) {
 				fileDeleteDialog.showModal();
 			}
@@ -742,6 +792,7 @@
 			if (!instanceName || !paths.length) {
 				return;
 			}
+			var request = ++deleteRequest;
 			setDisabled("#file-delete-confirm", true);
 			runSequential(paths, function (path) {
 				return api(instancePath(instanceName, "/files?path=" + encodeURIComponent(path)), {
@@ -752,17 +803,25 @@
 					if (state.selected !== instanceName) {
 						return;
 					}
-					closeFileDeleteDialog();
+					if (request === deleteRequest) {
+						closeFileDeleteDialog();
+					}
 					toast(tr("ui.file_deleted"), "success");
 					loadFiles(files.path);
 				})
 				.catch(function (failure) {
-					if (state.selected === instanceName) {
+					if (state.selected !== instanceName) {
+						return;
+					}
+					if (request === deleteRequest) {
 						setDialogError("#file-delete-error", failure.message);
 					}
+					loadFiles(files.path);
 				})
 				.finally(function () {
-					setDisabled("#file-delete-confirm", false);
+					if (request === deleteRequest) {
+						setDisabled("#file-delete-confirm", false);
+					}
 				});
 		}
 
@@ -974,6 +1033,7 @@
 			if (fileEditorDialog) {
 				fileEditorDialog.addEventListener("close", function () {
 					editor.path = "";
+					editor.eol = "\n";
 				});
 			}
 			if (fileDetailsDialog) {
@@ -997,8 +1057,13 @@
 			reset: function () {
 				files = initialFiles();
 				entry = initialEntry();
-				editor = { path: "" };
+				editor = { path: "", eol: "\n" };
 				permissions = { path: "" };
+				entryRequest += 1;
+				deleteRequest += 1;
+				editorRequest += 1;
+				permissionsRequest += 1;
+				detailsRequest += 1;
 				fileSelection.reset(false);
 			},
 			load: function () {
