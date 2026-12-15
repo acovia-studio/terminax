@@ -47,11 +47,12 @@ func Open(dataDir, version string) (*App, error) {
 }
 
 // Reload re-reads auth.json and instances.json and reconciles command sessions.
+// A missing or empty auth.json is an error and leaves the cached users intact.
 func (a *App) Reload() error {
 	a.ops.Lock()
 	defer a.ops.Unlock()
 	users, err := a.Auth.PrepareReload()
-	if err != nil && !errors.Is(err, auth.ErrNotConfigured) {
+	if err != nil {
 		return err
 	}
 	if err := a.Manager.Reload(); err != nil {

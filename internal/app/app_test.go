@@ -250,3 +250,42 @@ func TestStartCommandRejectsMissingWorkingDirectory(t *testing.T) {
 		t.Fatalf("missing directory still created an exec session: %+v", snapshot)
 	}
 }
+
+func TestReloadKeepsUsersWhenAuthMissing(t *testing.T) {
+	application := openTestApp(t)
+	authPath := filepath.Join(application.DataDir, auth.FileName)
+	original, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(authPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.Reload(); err == nil {
+		t.Fatal("Reload succeeded with auth.json missing")
+	}
+	if _, ok, _ := application.Auth.Authenticate("admin", "correct horse"); !ok {
+		t.Fatal("cached users stopped working after Reload with auth.json missing")
+	}
+
+	if err := os.WriteFile(authPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.Reload(); err == nil {
+		t.Fatal("Reload succeeded with an empty auth.json")
+	}
+	if _, ok, _ := application.Auth.Authenticate("admin", "correct horse"); !ok {
+		t.Fatal("cached users stopped working after Reload with an empty auth.json")
+	}
+
+	if err := os.WriteFile(authPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.Reload(); err != nil {
+		t.Fatalf("Reload after restoring auth.json = %v", err)
+	}
+	if _, ok, _ := application.Auth.Authenticate("admin", "correct horse"); !ok {
+		t.Fatal("users stopped working after restoring auth.json")
+	}
+}
