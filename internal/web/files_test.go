@@ -235,3 +235,208 @@ func TestFileWriteConfigReloads(t *testing.T) {
 		t.Fatalf("state after reverted instances.json = %d %s", state.Code, state.Body.String())
 	}
 }
+
+func configFileTestServer(t *testing.T) (*Server, http.Handler, *http.Cookie) {
+	t.Helper()
+	server, _ := newTestServer(t)
+	dataDir := server.App.DataDir
+	if _, err := server.App.Manager.Create(core.Instance{Name: "cfg", StartCommand: "true", WorkingDir: dataDir}); err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Handler()
+	login := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "admin", "password": "correct horse"})
+	cookie := sessionCookie(login)
+	if cookie == nil {
+		t.Fatal("login failed")
+	}
+	return server, handler, cookie
+}
+
+func TestFileDeleteConfigReverts(t *testing.T) {
+	server, handler, cookie := configFileTestServer(t)
+	dataDir := server.App.DataDir
+	authPath := filepath.Join(dataDir, auth.FileName)
+	instancesPath := filepath.Join(dataDir, core.InstancesFileName)
+	originalAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if recorder := perform(handler, http.MethodDelete, "/api/instances/cfg/files?path=instances.json", nil, cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("delete instances.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatalf("instances.json missing after rejected delete: %v", err)
+	}
+	if string(afterInstances) != string(originalInstances) {
+		t.Fatalf("instances.json changed after rejected delete: %q", afterInstances)
+	}
+	list := perform(handler, http.MethodGet, "/api/instances", nil, cookie)
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"cfg"`) {
+		t.Fatalf("instances after rejected delete = %d %s", list.Code, list.Body.String())
+	}
+	state := perform(handler, http.MethodGet, "/api/state", nil, cookie)
+	if state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"name":"cfg"`) {
+		t.Fatalf("state after rejected delete = %d %s", state.Code, state.Body.String())
+	}
+
+	if recorder := perform(handler, http.MethodDelete, "/api/instances/cfg/files?path=auth.json", nil, cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("delete auth.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatalf("auth.json missing after rejected delete: %v", err)
+	}
+	if string(afterAuth) != string(originalAuth) {
+		t.Fatalf("auth.json changed after rejected delete: %q", afterAuth)
+	}
+	if recorder := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "admin", "password": "correct horse"}); recorder.Code != http.StatusOK {
+		t.Fatalf("login after rejected auth.json delete = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// Normal files in the data directory remain deletable.
+	if err := os.WriteFile(filepath.Join(dataDir, "notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if recorder := perform(handler, http.MethodDelete, "/api/instances/cfg/files?path=notes.txt", nil, cookie); recorder.Code != http.StatusOK {
+		t.Fatalf("delete normal file = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("notes.txt still exists: %v", err)
+	}
+}
+
+func TestFileRenameConfigReverts(t *testing.T) {
+	server, handler, cookie := configFileTestServer(t)
+	dataDir := server.App.DataDir
+	authPath := filepath.Join(dataDir, auth.FileName)
+	instancesPath := filepath.Join(dataDir, core.InstancesFileName)
+	originalAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if recorder := perform(handler, http.MethodPost, "/api/instances/cfg/files/rename", map[string]string{"from": "instances.json", "to": "instances.json.bak"}, cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("rename instances.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatalf("instances.json missing after rejected rename: %v", err)
+	}
+	if string(afterInstances) != string(originalInstances) {
+		t.Fatalf("instances.json changed after rejected rename: %q", afterInstances)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "instances.json.bak")); !os.IsNotExist(err) {
+		t.Fatalf("instances.json.bak exists after rejected rename: %v", err)
+	}
+	state := perform(handler, http.MethodGet, "/api/state", nil, cookie)
+	if state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"name":"cfg"`) {
+		t.Fatalf("state after rejected rename = %d %s", state.Code, state.Body.String())
+	}
+
+	if recorder := perform(handler, http.MethodPost, "/api/instances/cfg/files/rename", map[string]string{"from": "auth.json", "to": "auth.json.bak"}, cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("rename auth.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatalf("auth.json missing after rejected rename: %v", err)
+	}
+	if string(afterAuth) != string(originalAuth) {
+		t.Fatalf("auth.json changed after rejected rename: %q", afterAuth)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "auth.json.bak")); !os.IsNotExist(err) {
+		t.Fatalf("auth.json.bak exists after rejected rename: %v", err)
+	}
+	if recorder := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "admin", "password": "correct horse"}); recorder.Code != http.StatusOK {
+		t.Fatalf("login after rejected auth.json rename = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// Normal files in the data directory remain renamable.
+	if err := os.WriteFile(filepath.Join(dataDir, "notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if recorder := perform(handler, http.MethodPost, "/api/instances/cfg/files/rename", map[string]string{"from": "notes.txt", "to": "notes.bak"}, cookie); recorder.Code != http.StatusOK {
+		t.Fatalf("rename normal file = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "notes.bak")); err != nil {
+		t.Fatalf("notes.bak missing after rename: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("notes.txt still exists after rename: %v", err)
+	}
+}
+
+func TestFileConfigCaseInsensitive(t *testing.T) {
+	probeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probeDir, "probe"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(probeDir, strings.ToUpper("probe"))); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+
+	server, handler, cookie := configFileTestServer(t)
+	dataDir := server.App.DataDir
+	authPath := filepath.Join(dataDir, auth.FileName)
+	instancesPath := filepath.Join(dataDir, core.InstancesFileName)
+	originalAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=AUTH.JSON", "{broken", cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("write AUTH.JSON = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterAuth, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatalf("auth.json missing after rejected case-variant write: %v", err)
+	}
+	if string(afterAuth) != string(originalAuth) {
+		t.Fatalf("auth.json changed after rejected case-variant write: %q", afterAuth)
+	}
+	if recorder := perform(handler, http.MethodPost, "/api/login", map[string]string{"username": "admin", "password": "correct horse"}); recorder.Code != http.StatusOK {
+		t.Fatalf("login after rejected AUTH.JSON write = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=Instances.JSON", "{broken", cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("write Instances.JSON = %d %s", recorder.Code, recorder.Body.String())
+	}
+	afterInstances, err := os.ReadFile(instancesPath)
+	if err != nil {
+		t.Fatalf("instances.json missing after rejected case-variant write: %v", err)
+	}
+	if string(afterInstances) != string(originalInstances) {
+		t.Fatalf("instances.json changed after rejected case-variant write: %q", afterInstances)
+	}
+	list := perform(handler, http.MethodGet, "/api/instances", nil, cookie)
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"cfg"`) {
+		t.Fatalf("instances after rejected Instances.JSON write = %d %s", list.Code, list.Body.String())
+	}
+}
+
+func TestFileWriteNewConfigReverts(t *testing.T) {
+	server, handler, cookie := configFileTestServer(t)
+	authPath := filepath.Join(server.App.DataDir, auth.FileName)
+	if err := os.Remove(authPath); err != nil {
+		t.Fatal(err)
+	}
+	if recorder := performRaw(handler, http.MethodPut, "/api/instances/cfg/file?path=auth.json", "{broken", cookie); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("write new invalid auth.json = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := os.Stat(authPath); !os.IsNotExist(err) {
+		t.Fatalf("invalid new auth.json was not removed: %v", err)
+	}
+}
