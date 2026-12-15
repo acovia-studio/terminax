@@ -2,6 +2,8 @@
 	"use strict";
 
 	var limit = 50;
+	var currentUser = "";
+	var generation = 0;
 
 	function load(key) {
 		try {
@@ -84,14 +86,16 @@
 	function input(prefix) {
 		var cachedName = "";
 		var cachedBrowser = null;
+		var cachedGeneration = generation;
 
 		function key(name) {
-			return prefix + name;
+			return prefix + encodeURIComponent(currentUser) + ":" + encodeURIComponent(name);
 		}
 
 		function forName(name) {
-			if (!cachedBrowser || cachedName !== name) {
+			if (!cachedBrowser || cachedName !== name || cachedGeneration !== generation) {
 				cachedName = name;
+				cachedGeneration = generation;
 				cachedBrowser = browser(key(name));
 			}
 			return cachedBrowser;
@@ -128,6 +132,13 @@
 	}
 
 	window.TerminaxHistory = {
-		input: input
+		input: input,
+		setUser: function (username) {
+			var next = username || "";
+			if (next !== currentUser) {
+				currentUser = next;
+				generation += 1;
+			}
+		}
 	};
 })();

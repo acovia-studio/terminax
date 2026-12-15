@@ -208,7 +208,7 @@
 				body: JSON.stringify({ command: command })
 			})
 				.then(function (data) {
-					if (state.selected !== name) {
+					if (state.selected !== name || state.view !== "instance-commands") {
 						return;
 					}
 					session.instance = name;
@@ -225,7 +225,13 @@
 						return;
 					}
 					if (error.status) {
-						watch(name, session.sequence, false);
+						toastError(error);
+						if (state.view === "instance-commands") {
+							watch(name, session.sequence, false);
+						}
+						return;
+					}
+					if (state.view !== "instance-commands") {
 						return;
 					}
 					session.running = false;
@@ -263,6 +269,9 @@
 			}
 			if (session.running) {
 				var text = input.value;
+				if (text === "") {
+					return;
+				}
 				input.value = "";
 				send(state.selected, text);
 				return;
@@ -296,7 +305,8 @@
 				if (!session.loaded || session.instance !== state.selected) {
 					return;
 				}
-				var cleared = Number((clears || {})[state.selected] || 0);
+				var map = clears || {};
+				var cleared = Object.prototype.hasOwnProperty.call(map, state.selected) ? Number(map[state.selected]) || 0 : 0;
 				if (cleared !== session.cleared) {
 					resetCommandOutput();
 					session.sequence = 0;

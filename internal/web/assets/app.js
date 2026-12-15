@@ -298,8 +298,8 @@
 	}
 
 	function homeSignature() {
-		return state.instances
-			.map(function (item) {
+		return JSON.stringify(
+			state.instances.map(function (item) {
 				return [
 					item.name,
 					item.state,
@@ -307,9 +307,9 @@
 					item.start_command,
 					item.working_dir || "",
 					item.exit_error || ""
-				].join(":");
+				];
 			})
-			.join("|");
+		);
 	}
 
 	function card(item) {
@@ -320,7 +320,7 @@
 			'">' +
 			'<div class="card-top">' +
 			badge(item) +
-			(item.pid ? '<span class="card-meta">' + tr("ui.pid") + " " + item.pid + "</span>" : "") +
+			(item.pid ? '<span class="card-meta">' + tr("ui.pid") + " " + esc(item.pid) + "</span>" : "") +
 			"</div>" +
 			"<h2>" +
 			esc(item.name) +
@@ -459,17 +459,13 @@
 
 	function sidebarSignature() {
 		var route = currentRoute();
-		return (
-			route.view +
-			":" +
-			(route.name || "") +
-			"|" +
-			state.instances
-				.map(function (item) {
-					return item.name + ":" + item.state;
-				})
-				.join("|")
-		);
+		return JSON.stringify([
+			route.view,
+			route.name || "",
+			state.instances.map(function (item) {
+				return [item.name, item.state];
+			})
+		]);
 	}
 
 	function updateSidebar() {
@@ -548,7 +544,7 @@
 	}
 
 	function updateInstanceHeader(item) {
-		var signature = [
+		var signature = JSON.stringify([
 			item.name,
 			item.state,
 			item.pid || 0,
@@ -556,7 +552,7 @@
 			item.started_at || "",
 			item.stop_command || "",
 			item.working_dir || ""
-		].join("|");
+		]);
 		if (signature !== state.headerSignature) {
 			state.headerSignature = signature;
 			var status = $("#instance-status");
@@ -692,6 +688,7 @@
 				state.version = data.version || "";
 				state.dataDir = data.data_dir || "";
 				state.username = data.username || "";
+				window.TerminaxHistory.setUser(state.username);
 				updateChrome();
 				applyRuntimeState(data);
 			})
@@ -1082,7 +1079,10 @@
 					closeForm();
 					break;
 				case "edit":
-					openForm(find(name));
+					var editItem = find(name);
+					if (editItem) {
+						openForm(editItem);
+					}
 					break;
 				case "delete":
 					openDeleteDialog(name);

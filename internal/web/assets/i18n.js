@@ -133,6 +133,11 @@
 			"zh-CN": "文件超过 2 MiB，无法打开。",
 			"zh-TW": "檔案超過 2 MiB，無法開啟。"
 		},
+		"ui.file_permission_denied": {
+			en: "Permission denied: the file is read-only or locked.",
+			"zh-CN": "权限被拒绝：文件是只读的或正被占用。",
+			"zh-TW": "權限被拒絕：檔案是唯讀的或正被佔用。"
+		},
 		"ui.run": { en: "Run", "zh-CN": "运行", "zh-TW": "執行" },
 		"ui.clear": { en: "Clear", "zh-CN": "清空", "zh-TW": "清除" },
 		"ui.send": { en: "Send", "zh-CN": "发送", "zh-TW": "送出" },
