@@ -25,6 +25,8 @@ const MaxEditSize = 2 << 20
 var (
 	// ErrInvalidPath means a relative path is empty, absolute or escapes the root.
 	ErrInvalidPath = errors.New("invalid path")
+	// ErrNotDir means an operation required a directory but the path is not one.
+	ErrNotDir = errors.New("path is not a directory")
 	// ErrRoot means the operation cannot modify the workspace root itself.
 	ErrRoot = errors.New("cannot modify the workspace root")
 	// ErrTooLarge means a file exceeds MaxEditSize.
@@ -123,6 +125,27 @@ func join(rel, name string) string {
 		return name
 	}
 	return rel + "/" + name
+}
+
+// URLPath formats an internal workspace path for URLs: root is "/" and any
+// other path starts with "/".
+func URLPath(rel string) string {
+	if rel == "" {
+		return "/"
+	}
+	return "/" + rel
+}
+
+// ParseURLPath converts a URL-style workspace path ("/" or "/other") into the
+// internal path used by Workspace. Trailing slashes are normalized.
+func ParseURLPath(value string) (string, error) {
+	if value == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(value, "/") {
+		return "", fmt.Errorf("%w: path must start with /", ErrInvalidPath)
+	}
+	return Clean(strings.TrimPrefix(value, "/"))
 }
 
 // List returns the normalized directory path and its entries sorted with
@@ -371,6 +394,59 @@ func (w *Workspace) Chmod(rel string, mode os.FileMode) error {
 		return fmt.Errorf("%w: symlink permissions cannot be changed", ErrInvalidPath)
 	}
 	return w.root.Chmod(rootPath(clean), mode.Perm())
+}
+
+// CopyMany copies named entries from dir into directory to, keeping their names.
+func (w *Workspace) CopyMany(dir string, names []string, to string) error {
+	return w.transfer(dir, names, to, false)
+}
+
+// MoveMany moves named entries from dir into directory to, keeping their names.
+func (w *Workspace) MoveMany(dir string, names []string, to string) error {
+	return w.transfer(dir, names, to, true)
+}
+
+func (w *Workspace) transfer(dir string, names []string, to string, move bool) error {
+	sourceDir, err := Clean(dir)
+	if err != nil {
+		return err
+	}
+	destDir, err := Clean(to)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%w: no entries selected", ErrInvalidPath)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+			return fmt.Errorf("%w: invalid entry name", ErrInvalidPath)
+		}
+		if seen[name] {
+			return fmt.Errorf("%w: duplicate entry name", ErrInvalidPath)
+		}
+		seen[name] = true
+	}
+	info, err := w.root.Stat(rootPath(destDir))
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return ErrNotDir
+	}
+	for _, name := range names {
+		source := join(sourceDir, name)
+		destination := join(destDir, name)
+		if move {
+			if err := w.Rename(source, destination); err != nil {
+				return err
+			}
+		} else if err := w.Copy(source, destination); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Copy copies a file or directory tree inside the workspace.

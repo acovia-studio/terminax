@@ -176,11 +176,20 @@ environment substitution are not available. Invoke a shell explicitly when neede
 
 ## Files
 
-The Files tab is scoped to the instance working directory. Backend access goes
-through `os.Root`, so absolute paths, `..` segments and symlinks escaping the
-workspace are rejected. Read-only operations may follow links that stay inside
-the workspace; edits, copies and permission changes reject symlinks, while
-rename and delete act on the link itself.
+The Files tab is scoped to the instance working directory. All file API paths
+use URL semantics: `/` is the workspace root and `/other` is another entry.
+The backend converts URL paths to internal workspace paths with
+`files.ParseURLPath` and formats them back with `files.URLPath`; internal
+`files.Clean` only handles relative workspace paths. Backend access goes
+through `os.Root`, so OS absolute paths, `..` segments and symlinks escaping
+the workspace are rejected. Read-only operations may follow links that stay
+inside the workspace; edits, copies and permission changes reject symlinks,
+while rename and delete act on the link itself.
+
+Copy and move take a batch request with a source directory, entry names and a
+destination directory: `{"path": "/", "names": ["..."], "to": "/dest"}`. Both
+`path` and `to` are workspace URL paths; the destination directory must already
+exist.
 
 Each row has a `⋯` menu (Details, Download, Copy, Move, Delete) and a pencil
 menu (Edit file, Rename, Change permissions). Rows also have checkboxes; the
@@ -226,12 +235,13 @@ texts.
 | `GET` | `/api/instances/{name}/files?path=` | list a workspace directory |
 | `POST` | `/api/instances/{name}/files` | create a file or directory |
 | `DELETE` | `/api/instances/{name}/files?path=` | delete a file or directory tree |
-| `POST` | `/api/instances/{name}/files/rename` | rename or move an entry |
+| `POST` | `/api/instances/{name}/files/rename` | rename one entry |
 | `GET` | `/api/instances/{name}/file?path=` | read an editable text file |
 | `PUT` | `/api/instances/{name}/file` | save an editable text file |
 | `GET` | `/api/instances/{name}/files/details?path=` | metadata without loading content |
 | `GET` | `/api/instances/{name}/files/download?path=` | download a file |
-| `POST` | `/api/instances/{name}/files/copy` | copy a file or directory tree |
+| `POST` | `/api/instances/{name}/files/copy` | copy entries into a destination directory |
+| `POST` | `/api/instances/{name}/files/move` | move entries into a destination directory |
 | `PUT` | `/api/instances/{name}/files/mode` | change permission bits |
 
 Running instances can be edited and renamed; changed start commands apply the

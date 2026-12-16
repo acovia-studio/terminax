@@ -72,11 +72,6 @@
 			"zh-TW": "這個資料夾是空的。"
 		},
 		"ui.file_name": { en: "Name", "zh-CN": "名称", "zh-TW": "名稱" },
-		"ui.file_entry_required": {
-			en: "Please enter a name or destination.",
-			"zh-CN": "请填写名称或目标路径。",
-			"zh-TW": "請填寫名稱或目標路徑。"
-		},
 		"ui.file_create": { en: "Create", "zh-CN": "创建", "zh-TW": "建立" },
 		"ui.file_rename": { en: "Rename", "zh-CN": "重命名", "zh-TW": "重新命名" },
 		"ui.file_rename_title": { en: "Rename item", "zh-CN": "重命名项目", "zh-TW": "重新命名項目" },
@@ -104,12 +99,11 @@
 			"zh-CN": "八进制权限，例如 644 或 755。",
 			"zh-TW": "八進位權限，例如 644 或 755。"
 		},
-		"ui.file_destination": { en: "Destination", "zh-CN": "目标路径", "zh-TW": "目標路徑" },
 		"ui.file_destination_folder": { en: "Destination folder", "zh-CN": "目标文件夹", "zh-TW": "目標資料夾" },
 		"ui.file_destination_hint": {
-			en: "Relative to this folder; / for the workspace root",
-			"zh-CN": "相对当前目录；/ 表示工作区根目录",
-			"zh-TW": "相對目前目錄；/ 表示工作區根目錄"
+			en: "Workspace URL path starting with /, for example /packages",
+			"zh-CN": "以 / 开头的工作区 URL 路径，例如 /packages",
+			"zh-TW": "以 / 開頭的工作區 URL 路徑，例如 /packages"
 		},
 		"ui.file_copy_selected_title": { en: "Copy items", "zh-CN": "复制项目", "zh-TW": "複製項目" },
 		"ui.file_move_selected_title": { en: "Move items", "zh-CN": "移动项目", "zh-TW": "移動項目" },

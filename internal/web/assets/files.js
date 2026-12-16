@@ -13,7 +13,7 @@
 		var toastError = env.toastError;
 
 		function initialFiles() {
-			return { path: "", directory: "", entries: [], loading: false, deleting: [], request: 0 };
+			return { path: "/", directory: "", entries: [], loading: false, deleting: [] };
 		}
 
 		function initialEntry() {
@@ -24,11 +24,12 @@
 		var entry = initialEntry();
 		var editor = { path: "", eol: "\n" };
 		var permissions = { path: "" };
-		var entryRequest = 0;
-		var deleteRequest = 0;
-		var editorRequest = 0;
-		var permissionsRequest = 0;
-		var detailsRequest = 0;
+		var filesGate = requestGate();
+		var entryGate = requestGate();
+		var deleteGate = requestGate();
+		var editorGate = requestGate();
+		var permissionsGate = requestGate();
+		var detailsGate = requestGate();
 
 		var entryDialog = document.getElementById("entry-dialog");
 		var fileDeleteDialog = document.getElementById("file-delete-dialog");
@@ -91,36 +92,47 @@
 			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2" /></svg>';
 
 		function fileParent(path) {
+			if (!path || path === "/") {
+				return "/";
+			}
 			var index = path.lastIndexOf("/");
-			return index < 0 ? "" : path.slice(0, index);
+			return index <= 0 ? "/" : path.slice(0, index);
 		}
 
 		function fileJoin(dir, name) {
-			return dir ? dir + "/" + name : name;
+			return (dir && dir !== "/" ? dir : "") + "/" + name;
 		}
 
 		function fileBase(path) {
 			return path.split("/").pop();
 		}
 
-		// Resolve an entry-field value relative to base: "/" = workspace root, "./" or "." = base.
-		function resolveEntryPath(base, value) {
-			var text = String(value || "")
-				.replace(/\\/g, "/")
-				.trim();
-			if (text === "/") {
-				return "";
-			}
-			if (text.charAt(0) === "/") {
-				return text.replace(/^\/+/, "");
-			}
-			if (text === "." || text === "./") {
-				return base || "";
-			}
-			if (text.slice(0, 2) === "./") {
-				return fileJoin(base, text.slice(2));
-			}
-			return fileJoin(base, text);
+		function requestGate() {
+			var version = 0;
+			return {
+				next: function () {
+					version += 1;
+					return version;
+				},
+				invalidate: function () {
+					version += 1;
+				},
+				current: function (value) {
+					return value === version;
+				}
+			};
+		}
+
+		function isTransferMode(mode) {
+			return mode === "copy" || mode === "move" || mode === "copy-selected" || mode === "move-selected";
+		}
+
+		function isFilesView(instanceName) {
+			return state.selected === instanceName && state.view === "instance-files";
+		}
+
+		function isFilesRequest(instanceName, gate, token) {
+			return isFilesView(instanceName) && gate.current(token);
 		}
 
 		function runSequential(items, operation) {
@@ -182,8 +194,8 @@
 			var selected = fileSelection.count();
 			if (pathNode) {
 				var full = files.directory || "";
-				if (files.path) {
-					full += (full && full.slice(-1) !== "/" ? "/" : "") + files.path;
+				if (files.path !== "/") {
+					full = full.replace(/\/$/, "") + files.path;
 				}
 				pathNode.textContent = full || "/";
 				pathNode.title = full;
@@ -277,7 +289,7 @@
 				return;
 			}
 			var rows = [];
-			if (files.path) {
+			if (files.path !== "/") {
 				rows.push(fileRow({}, true));
 			}
 			files.entries.forEach(function (item) {
@@ -373,10 +385,10 @@
 
 		function showFileDetails(path) {
 			var instanceName = state.selected;
-			var request = ++detailsRequest;
+			var token = detailsGate.next();
 			api(instancePath(instanceName, "/files/details?path=" + encodeURIComponent(path)))
 				.then(function (data) {
-					if (state.selected !== instanceName || state.view !== "instance-files" || request !== detailsRequest) {
+					if (!isFilesRequest(instanceName, detailsGate, token)) {
 						return;
 					}
 					var file = data.file || {};
@@ -404,7 +416,7 @@
 					}
 				})
 				.catch(function (error) {
-					if (state.selected === instanceName && state.view === "instance-files" && request === detailsRequest) {
+					if (isFilesRequest(instanceName, detailsGate, token)) {
 						showFileError(error);
 					}
 				});
@@ -416,8 +428,8 @@
 				return;
 			}
 			api(instancePath(instanceName, "/files/details?path=" + encodeURIComponent(path)))
-				.then(function (data) {
-					if (state.selected !== instanceName) {
+				.then(function () {
+					if (!isFilesView(instanceName)) {
 						return;
 					}
 					var link = document.createElement("a");
@@ -426,15 +438,19 @@
 					link.click();
 					link.remove();
 				})
-				.catch(showFileError);
+				.catch(function (error) {
+					if (isFilesView(instanceName)) {
+						showFileError(error);
+					}
+				});
 		}
 
 		function openPermissionsDialog(path) {
 			var instanceName = state.selected;
-			var request = ++permissionsRequest;
+			var token = permissionsGate.next();
 			api(instancePath(instanceName, "/files/details?path=" + encodeURIComponent(path)))
 				.then(function (data) {
-					if (state.selected !== instanceName || state.view !== "instance-files" || request !== permissionsRequest) {
+					if (!isFilesRequest(instanceName, permissionsGate, token)) {
 						return;
 					}
 					var file = data.file || {};
@@ -458,7 +474,7 @@
 					}
 				})
 				.catch(function (error) {
-					if (state.selected === instanceName && state.view === "instance-files" && request === permissionsRequest) {
+					if (isFilesRequest(instanceName, permissionsGate, token)) {
 						showFileError(error);
 					}
 				});
@@ -475,7 +491,7 @@
 			if (!instanceName || !permissions.path || !input) {
 				return;
 			}
-			var request = ++permissionsRequest;
+			var token = permissionsGate.next();
 			setDialogError("#permissions-error", "");
 			setDisabled("#permissions-save", true);
 			api(instancePath(instanceName, "/files/mode"), {
@@ -483,23 +499,23 @@
 				body: JSON.stringify({ path: permissions.path, mode: input.value.trim() })
 			})
 				.then(function () {
-					if (state.selected !== instanceName) {
+					if (!isFilesView(instanceName)) {
 						return;
 					}
-					if (request === permissionsRequest) {
+					if (permissionsGate.current(token)) {
 						closePermissionsDialog();
 					}
 					toast(tr("ui.file_permissions_changed"), "success");
 					loadFiles(files.path);
 				})
 				.catch(function (failure) {
-					if (state.selected === instanceName && request === permissionsRequest) {
+					if (isFilesRequest(instanceName, permissionsGate, token)) {
 						var message = isPermissionError(failure) ? tr("ui.file_permission_denied") : failure.message;
 						setDialogError("#permissions-error", message);
 					}
 				})
 				.finally(function () {
-					if (request === permissionsRequest) {
+					if (permissionsGate.current(token)) {
 						setDisabled("#permissions-save", false);
 					}
 				});
@@ -510,24 +526,23 @@
 				return;
 			}
 			var instanceName = state.selected;
-			var request = files.request + 1;
-			files.request = request;
+			var token = filesGate.next();
 			fileSelection.reset(false);
 			files.loading = true;
 			renderFiles();
-			api(instancePath(instanceName, "/files?path=" + encodeURIComponent(path || "")))
+			api(instancePath(instanceName, "/files?path=" + encodeURIComponent(path || "/")))
 				.then(function (data) {
-					if (state.selected !== instanceName || files.request !== request) {
+					if (!isFilesRequest(instanceName, filesGate, token)) {
 						return;
 					}
-					files.path = data.path || "";
+					files.path = data.path || "/";
 					files.directory = data.directory || "";
 					files.entries = data.entries || [];
 					files.loading = false;
 					renderFiles();
 				})
 				.catch(function (error) {
-					if (state.selected !== instanceName || files.request !== request) {
+					if (!isFilesRequest(instanceName, filesGate, token)) {
 						return;
 					}
 					files.loading = false;
@@ -541,10 +556,10 @@
 			if (!instanceName) {
 				return;
 			}
-			var request = ++editorRequest;
+			var token = editorGate.next();
 			api(instancePath(instanceName, "/file?path=" + encodeURIComponent(path)))
 				.then(function (data) {
-					if (state.selected !== instanceName || state.view !== "instance-files" || request !== editorRequest) {
+					if (!isFilesRequest(instanceName, editorGate, token)) {
 						return;
 					}
 					var file = data.file || {};
@@ -553,16 +568,13 @@
 					setDialogError("#file-editor-error", "");
 					var pathNode = $("#file-editor-path");
 					if (pathNode) {
-						pathNode.textContent = (files.directory ? files.directory + "/" : "") + editor.path;
+						pathNode.textContent = (files.directory || "").replace(/\/$/, "") + editor.path;
 					}
 					var text = $("#file-editor-text");
 					if (text) {
 						text.value = file.content || "";
 					}
-					var save = $("#file-editor-save");
-					if (save) {
-						save.disabled = false;
-					}
+					setDisabled("#file-editor-save", false);
 					if (fileEditorDialog) {
 						fileEditorDialog.showModal();
 						if (text) {
@@ -572,7 +584,7 @@
 					}
 				})
 				.catch(function (error) {
-					if (state.selected === instanceName && state.view === "instance-files" && request === editorRequest) {
+					if (isFilesRequest(instanceName, editorGate, token)) {
 						showFileError(error);
 					}
 				});
@@ -588,7 +600,7 @@
 			if (!instanceName || !editor.path) {
 				return;
 			}
-			var request = ++editorRequest;
+			var token = editorGate.next();
 			setDialogError("#file-editor-error", "");
 			setDisabled("#file-editor-save", true);
 			var text = $("#file-editor-text").value;
@@ -601,22 +613,22 @@
 				body: text
 			})
 				.then(function () {
-					if (state.selected !== instanceName) {
+					if (!isFilesView(instanceName)) {
 						return;
 					}
-					if (request === editorRequest) {
+					if (editorGate.current(token)) {
 						closeFileEditor();
 					}
 					toast(tr("ui.file_saved"), "success");
 				})
 				.catch(function (failure) {
-					if (state.selected === instanceName && request === editorRequest) {
+					if (isFilesRequest(instanceName, editorGate, token)) {
 						var message = isPermissionError(failure) ? tr("ui.file_permission_denied") : failure.message;
 						setDialogError("#file-editor-error", message);
 					}
 				})
 				.finally(function () {
-					if (request === editorRequest) {
+					if (editorGate.current(token)) {
 						setDisabled("#file-editor-save", false);
 					}
 				});
@@ -627,30 +639,29 @@
 			var label = $("#entry-label");
 			var confirm = $("#entry-confirm");
 			var mode = entry.mode;
-			var titleKey = "ui.file_new";
-			var labelKey = "ui.file_name";
-			var confirmKey = "ui.file_create";
+			var titleKey;
+			var labelKey;
+			var confirmKey;
 			if (mode === "rename") {
 				titleKey = "ui.file_rename_title";
+				labelKey = "ui.file_name";
 				confirmKey = "ui.save";
-			} else if (mode === "copy") {
-				titleKey = "ui.file_copy_title";
-				labelKey = "ui.file_destination";
-				confirmKey = "ui.copy";
-			} else if (mode === "move") {
-				titleKey = "ui.file_move_title";
-				labelKey = "ui.file_destination";
-				confirmKey = "ui.move";
-			} else if (mode === "copy-selected") {
-				titleKey = "ui.file_copy_selected_title";
+			} else if (isTransferMode(mode)) {
+				var moving = mode === "move" || mode === "move-selected";
+				var selected = mode === "copy-selected" || mode === "move-selected";
+				titleKey = moving
+					? selected
+						? "ui.file_move_selected_title"
+						: "ui.file_move_title"
+					: selected
+						? "ui.file_copy_selected_title"
+						: "ui.file_copy_title";
 				labelKey = "ui.file_destination_folder";
-				confirmKey = "ui.copy";
-			} else if (mode === "move-selected") {
-				titleKey = "ui.file_move_selected_title";
-				labelKey = "ui.file_destination_folder";
-				confirmKey = "ui.move";
-			} else if (entry.kind === "dir") {
-				titleKey = "ui.file_new_dir";
+				confirmKey = moving ? "ui.move" : "ui.copy";
+			} else {
+				titleKey = entry.kind === "dir" ? "ui.file_new_dir" : "ui.file_new";
+				labelKey = "ui.file_name";
+				confirmKey = "ui.file_create";
 			}
 			if (title) {
 				title.textContent = tr(titleKey);
@@ -665,7 +676,7 @@
 
 		function showEntryDialog(nextEntry, value) {
 			entry = nextEntry;
-			entryRequest += 1;
+			entryGate.invalidate();
 			var form = $("#entry-form");
 			if (!form) {
 				return;
@@ -674,8 +685,7 @@
 			var input = $("#entry-name");
 			if (input) {
 				input.value = value;
-				input.placeholder =
-					entry.mode === "copy-selected" || entry.mode === "move-selected" ? tr("ui.file_destination_hint") : "";
+				input.placeholder = isTransferMode(entry.mode) ? tr("ui.file_destination_hint") : "";
 			}
 			setDialogError("#entry-error", "");
 			setDisabled("#entry-confirm", false);
@@ -690,16 +700,7 @@
 		}
 
 		function openEntryDialog(mode, kind, item) {
-			var value = "";
-			if (item) {
-				if (mode === "copy") {
-					value = fileBase(item.path) + ".copy";
-				} else if (mode === "move") {
-					value = fileBase(item.path);
-				} else {
-					value = item.name || fileBase(item.path);
-				}
-			}
+			var value = isTransferMode(mode) ? files.path : mode === "rename" && item ? item.name || fileBase(item.path) : "";
 			showEntryDialog({ mode: mode, kind: kind || "file", path: item ? item.path : "", paths: [] }, value);
 		}
 
@@ -708,7 +709,7 @@
 			if (!paths.length) {
 				return;
 			}
-			showEntryDialog({ mode: mode, kind: "batch", path: "", paths: paths }, "");
+			showEntryDialog({ mode: mode, kind: "batch", path: "", paths: paths }, files.path);
 		}
 
 		function closeEntryDialog() {
@@ -721,73 +722,61 @@
 			if (!instanceName) {
 				return;
 			}
-			var token = ++entryRequest;
+			var token = entryGate.next();
 			var nameInput = $("#entry-name");
-			var entryName = nameInput ? nameInput.value.trim() : "";
+			var entryName = nameInput ? nameInput.value : "";
 			var mode = entry.mode;
 			setDialogError("#entry-error", "");
-			if (entryName === "") {
-				setDialogError("#entry-error", tr("ui.file_entry_required"));
-				if (nameInput) {
-					nameInput.focus();
-				}
-				return;
-			}
 			setDisabled("#entry-confirm", true);
-			var successKey;
-			var request;
+			var plan;
 			if (mode === "rename") {
-				successKey = "ui.file_renamed";
-				request = api(instancePath(instanceName, "/files/rename"), {
-					method: "POST",
-					body: JSON.stringify({ from: entry.path, to: resolveEntryPath(fileParent(entry.path), entryName) })
-				});
-			} else if (mode === "copy" || mode === "move") {
-				successKey = mode === "copy" ? "ui.file_copied" : "ui.file_moved";
-				request = api(instancePath(instanceName, mode === "copy" ? "/files/copy" : "/files/rename"), {
-					method: "POST",
-					body: JSON.stringify({ from: entry.path, to: resolveEntryPath(files.path, entryName) })
-				});
-			} else if (mode === "copy-selected" || mode === "move-selected") {
-				var copying = mode === "copy-selected";
-				successKey = copying ? "ui.file_copied" : "ui.file_moved";
-				var endpoint = instancePath(instanceName, copying ? "/files/copy" : "/files/rename");
-				var targetDir = resolveEntryPath(files.path, entryName);
-				request = runSequential(entry.paths, function (path) {
-					return api(endpoint, {
-						method: "POST",
-						body: JSON.stringify({ from: path, to: fileJoin(targetDir, fileBase(path)) })
-					});
-				});
+				plan = {
+					url: "/files/rename",
+					successKey: "ui.file_renamed",
+					body: { from: entry.path, to: fileJoin(fileParent(entry.path), entryName) }
+				};
+			} else if (isTransferMode(mode)) {
+				var copying = mode === "copy" || mode === "copy-selected";
+				var selected = mode === "copy-selected" || mode === "move-selected";
+				plan = {
+					url: copying ? "/files/copy" : "/files/move",
+					successKey: copying ? "ui.file_copied" : "ui.file_moved",
+					body: {
+						path: selected ? files.path : fileParent(entry.path),
+						names: selected ? entry.paths.map(fileBase) : [fileBase(entry.path)],
+						to: entryName
+					}
+				};
 			} else {
-				successKey = "ui.file_created";
-				request = api(instancePath(instanceName, "/files"), {
-					method: "POST",
-					body: JSON.stringify({ path: resolveEntryPath(files.path, entryName), kind: entry.kind })
-				});
+				plan = {
+					url: "/files",
+					successKey: "ui.file_created",
+					body: { path: fileJoin(files.path, entryName), kind: entry.kind }
+				};
 			}
-			request
+			api(instancePath(instanceName, plan.url), {
+				method: "POST",
+				body: JSON.stringify(plan.body)
+			})
 				.then(function () {
-					if (state.selected !== instanceName) {
+					if (!isFilesView(instanceName)) {
 						return;
 					}
-					if (token === entryRequest) {
+					if (entryGate.current(token)) {
 						closeEntryDialog();
+						toast(tr(plan.successKey), "success");
 					}
-					toast(tr(successKey), "success");
 					loadFiles(files.path);
 				})
 				.catch(function (failure) {
-					if (state.selected !== instanceName) {
+					if (!isFilesRequest(instanceName, entryGate, token)) {
 						return;
 					}
-					if (token === entryRequest) {
-						setDialogError("#entry-error", failure.message);
-					}
+					setDialogError("#entry-error", failure.message);
 					loadFiles(files.path);
 				})
 				.finally(function () {
-					if (token === entryRequest) {
+					if (entryGate.current(token)) {
 						setDisabled("#entry-confirm", false);
 					}
 				});
@@ -795,7 +784,7 @@
 
 		function openFileDeleteDialog(paths) {
 			files.deleting = paths;
-			deleteRequest += 1;
+			deleteGate.invalidate();
 			var name = $("#file-delete-name");
 			var title = $("#file-delete-title");
 			if (name) {
@@ -823,7 +812,7 @@
 			if (!instanceName || !paths.length) {
 				return;
 			}
-			var request = ++deleteRequest;
+			var token = deleteGate.next();
 			setDisabled("#file-delete-confirm", true);
 			runSequential(paths, function (path) {
 				return api(instancePath(instanceName, "/files?path=" + encodeURIComponent(path)), {
@@ -831,26 +820,26 @@
 				});
 			})
 				.then(function () {
-					if (state.selected !== instanceName) {
+					if (!isFilesView(instanceName)) {
 						return;
 					}
-					if (request === deleteRequest) {
+					if (deleteGate.current(token)) {
 						closeFileDeleteDialog();
 					}
 					toast(tr("ui.file_deleted"), "success");
 					loadFiles(files.path);
 				})
 				.catch(function (failure) {
-					if (state.selected !== instanceName) {
+					if (!isFilesView(instanceName)) {
 						return;
 					}
-					if (request === deleteRequest) {
+					if (deleteGate.current(token)) {
 						setDialogError("#file-delete-error", failure.message);
 					}
 					loadFiles(files.path);
 				})
 				.finally(function () {
-					if (request === deleteRequest) {
+					if (deleteGate.current(token)) {
 						setDisabled("#file-delete-confirm", false);
 					}
 				});
@@ -1090,11 +1079,12 @@
 				entry = initialEntry();
 				editor = { path: "", eol: "\n" };
 				permissions = { path: "" };
-				entryRequest += 1;
-				deleteRequest += 1;
-				editorRequest += 1;
-				permissionsRequest += 1;
-				detailsRequest += 1;
+				filesGate.invalidate();
+				entryGate.invalidate();
+				deleteGate.invalidate();
+				editorGate.invalidate();
+				permissionsGate.invalidate();
+				detailsGate.invalidate();
 				fileSelection.reset(false);
 			},
 			load: function () {

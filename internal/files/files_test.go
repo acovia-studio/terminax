@@ -289,3 +289,84 @@ func TestWorkspaceSymlinkPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceBatchTransfer(t *testing.T) {
+	workspace, _ := newWorkspace(t)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := workspace.Write(name, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"dest", "moved", "src"} {
+		if err := workspace.Create(name, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := workspace.Create("src/nested", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Write("src/item.txt", "src-item"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := workspace.CopyMany("", []string{"a.txt", "b.txt"}, "dest"); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := workspace.Read("dest/b.txt"); err != nil || file.Content != "b.txt" {
+		t.Fatalf("batch copy = %+v, %v", file, err)
+	}
+	if err := workspace.CopyMany("src", []string{"item.txt"}, "src/nested"); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := workspace.Read("src/nested/item.txt"); err != nil || file.Content != "src-item" {
+		t.Fatalf("relative batch copy = %+v, %v", file, err)
+	}
+	if err := workspace.MoveMany("dest", []string{"a.txt"}, "moved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Stat("dest/a.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("moved source stat = %v", err)
+	}
+	if file, err := workspace.Read("moved/a.txt"); err != nil || file.Content != "a.txt" {
+		t.Fatalf("batch move = %+v, %v", file, err)
+	}
+	if err := workspace.MoveMany("", []string{"a.txt"}, "."); err != nil {
+		t.Fatalf("move to same directory = %v", err)
+	}
+	if err := workspace.CopyMany("", []string{"a.txt"}, "dest"); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.CopyMany("", []string{"a.txt"}, "dest"); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("duplicate copy error = %v", err)
+	}
+	if err := workspace.CopyMany("", []string{"a.txt"}, "a.txt"); !errors.Is(err, ErrNotDir) {
+		t.Fatalf("non-directory destination error = %v", err)
+	}
+	if err := workspace.CopyMany("", []string{"a.txt"}, "../escape"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("escaping destination error = %v", err)
+	}
+	for _, names := range [][]string{{}, {""}, {"../a.txt"}, {"a.txt", "a.txt"}, {"a/b.txt"}} {
+		if err := workspace.CopyMany("", names, "dest"); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("CopyMany(%v) error = %v, want ErrInvalidPath", names, err)
+		}
+	}
+}
+
+func TestURLPathConversion(t *testing.T) {
+	for rel, want := range map[string]string{"": "/", "other": "/other", "a/b": "/a/b"} {
+		if got := URLPath(rel); got != want {
+			t.Errorf("URLPath(%q) = %q, want %q", rel, got, want)
+		}
+	}
+	for input, want := range map[string]string{"/": "", "/other": "other", "/other/": "other", "/a//b/": "a/b"} {
+		got, err := ParseURLPath(input)
+		if err != nil || got != want {
+			t.Errorf("ParseURLPath(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{"", "other", "//other", "/../up", "/a/../b", "/bad\x00name"} {
+		if _, err := ParseURLPath(input); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ParseURLPath(%q) error = %v, want ErrInvalidPath", input, err)
+		}
+	}
+}

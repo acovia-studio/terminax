@@ -94,6 +94,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/instances/{name}/files/details", s.requireAuth(s.handleFileDetails))
 	mux.HandleFunc("GET /api/instances/{name}/files/download", s.requireAuth(s.handleFileDownload))
 	mux.HandleFunc("POST /api/instances/{name}/files/copy", s.requireAuth(s.handleFileCopy))
+	mux.HandleFunc("POST /api/instances/{name}/files/move", s.requireAuth(s.handleFileMove))
 	mux.HandleFunc("PUT /api/instances/{name}/files/mode", s.requireAuth(s.handleFileMode))
 	mux.HandleFunc("POST /api/admin/reload", s.handleControlReload)
 	mux.HandleFunc("POST /api/admin/stop", s.handleControlStop)

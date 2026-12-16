@@ -39,7 +39,7 @@ func (s *Server) withWorkspace(w http.ResponseWriter, r *http.Request, action fu
 func writeFilesError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, files.ErrInvalidPath), errors.Is(err, files.ErrRoot),
-		errors.Is(err, files.ErrIsDir):
+		errors.Is(err, files.ErrIsDir), errors.Is(err, files.ErrNotDir):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, files.ErrBinary):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "binary"})
@@ -59,33 +59,66 @@ func writeFilesError(w http.ResponseWriter, err error) {
 	}
 }
 
+func parseURLPath(w http.ResponseWriter, value string) (string, bool) {
+	path, err := files.ParseURLPath(value)
+	if err != nil {
+		writeFilesError(w, err)
+		return "", false
+	}
+	return path, true
+}
+
+func queryURLPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	value := r.URL.Query().Get("path")
+	if value == "" {
+		value = "/"
+	}
+	return parseURLPath(w, value)
+}
+
 func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
+	path, ok := queryURLPath(w, r)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, directory string) {
-		clean, entries, err := workspace.List(r.URL.Query().Get("path"))
+		clean, entries, err := workspace.List(path)
 		if err != nil {
 			writeFilesError(w, err)
 			return
 		}
+		for i := range entries {
+			entries[i].Path = files.URLPath(entries[i].Path)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"directory": directory,
-			"path":      clean,
+			"path":      files.URLPath(clean),
 			"entries":   entries,
 		})
 	})
 }
 
 func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
+	path, ok := queryURLPath(w, r)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		file, err := workspace.Read(r.URL.Query().Get("path"))
+		file, err := workspace.Read(path)
 		if err != nil {
 			writeFilesError(w, err)
 			return
 		}
+		file.Path = files.URLPath(file.Path)
 		writeJSON(w, http.StatusOK, map[string]any{"file": file})
 	})
 }
 
 func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
+	path, ok := queryURLPath(w, r)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
 		data, err := io.ReadAll(io.LimitReader(r.Body, files.MaxEditSize+1))
 		if err != nil {
@@ -96,7 +129,7 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 			writeFilesError(w, files.ErrTooLarge)
 			return
 		}
-		if err := workspace.Write(r.URL.Query().Get("path"), string(data)); err != nil {
+		if err := workspace.Write(path, string(data)); err != nil {
 			writeFilesError(w, err)
 			return
 		}
@@ -118,8 +151,12 @@ func (s *Server) handleFileCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("kind must be file or dir"))
 		return
 	}
+	path, ok := parseURLPath(w, request.Path)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		if err := workspace.Create(request.Path, request.Kind == "dir"); err != nil {
+		if err := workspace.Create(path, request.Kind == "dir"); err != nil {
 			writeFilesError(w, err)
 			return
 		}
@@ -128,8 +165,12 @@ func (s *Server) handleFileCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	path, ok := queryURLPath(w, r)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		if err := workspace.Delete(r.URL.Query().Get("path")); err != nil {
+		if err := workspace.Delete(path); err != nil {
 			writeFilesError(w, err)
 			return
 		}
@@ -137,13 +178,26 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type fileRenameRequest struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
-	var request filePairRequest
+	var request fileRenameRequest
 	if !decodeBody(w, r, &request) {
 		return
 	}
+	from, ok := parseURLPath(w, request.From)
+	if !ok {
+		return
+	}
+	to, ok := parseURLPath(w, request.To)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		if err := workspace.Rename(request.From, request.To); err != nil {
+		if err := workspace.Rename(from, to); err != nil {
 			writeFilesError(w, err)
 			return
 		}
@@ -152,19 +206,27 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileDetails(w http.ResponseWriter, r *http.Request) {
+	path, ok := queryURLPath(w, r)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		file, err := workspace.Stat(r.URL.Query().Get("path"))
+		details, err := workspace.Stat(path)
 		if err != nil {
 			writeFilesError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"file": file})
+		details.Path = files.URLPath(details.Path)
+		writeJSON(w, http.StatusOK, map[string]any{"file": details})
 	})
 }
 
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
+	path, ok := queryURLPath(w, r)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		path := r.URL.Query().Get("path")
 		details, err := workspace.Stat(path)
 		if err != nil {
 			writeFilesError(w, err)
@@ -196,18 +258,41 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type filePairRequest struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+type fileTransferRequest struct {
+	Path  string   `json:"path"`
+	Names []string `json:"names"`
+	To    string   `json:"to"`
 }
 
 func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
-	var request filePairRequest
+	s.handleFileTransfer(w, r, false)
+}
+
+func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
+	s.handleFileTransfer(w, r, true)
+}
+
+func (s *Server) handleFileTransfer(w http.ResponseWriter, r *http.Request, move bool) {
+	var request fileTransferRequest
 	if !decodeBody(w, r, &request) {
 		return
 	}
+	source, ok := parseURLPath(w, request.Path)
+	if !ok {
+		return
+	}
+	destination, ok := parseURLPath(w, request.To)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		if err := workspace.Copy(request.From, request.To); err != nil {
+		var err error
+		if move {
+			err = workspace.MoveMany(source, request.Names, destination)
+		} else {
+			err = workspace.CopyMany(source, request.Names, destination)
+		}
+		if err != nil {
 			writeFilesError(w, err)
 			return
 		}
@@ -230,8 +315,12 @@ func (s *Server) handleFileMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("mode must be an octal value between 000 and 777"))
 		return
 	}
+	path, ok := parseURLPath(w, request.Path)
+	if !ok {
+		return
+	}
 	s.withWorkspace(w, r, func(workspace *files.Workspace, _ string) {
-		if err := workspace.Chmod(request.Path, os.FileMode(parsed)); err != nil {
+		if err := workspace.Chmod(path, os.FileMode(parsed)); err != nil {
 			writeFilesError(w, err)
 			return
 		}
