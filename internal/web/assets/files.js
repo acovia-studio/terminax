@@ -103,6 +103,26 @@
 			return path.split("/").pop();
 		}
 
+		// Resolve an entry-field value relative to base: "/" = workspace root, "./" or "." = base.
+		function resolveEntryPath(base, value) {
+			var text = String(value || "")
+				.replace(/\\/g, "/")
+				.trim();
+			if (text === "/") {
+				return "";
+			}
+			if (text.charAt(0) === "/") {
+				return text.replace(/^\/+/, "");
+			}
+			if (text === "." || text === "./") {
+				return base || "";
+			}
+			if (text.slice(0, 2) === "./") {
+				return fileJoin(base, text.slice(2));
+			}
+			return fileJoin(base, text);
+		}
+
 		function runSequential(items, operation) {
 			var chain = Promise.resolve();
 			items.forEach(function (item) {
@@ -654,6 +674,8 @@
 			var input = $("#entry-name");
 			if (input) {
 				input.value = value;
+				input.placeholder =
+					entry.mode === "copy-selected" || entry.mode === "move-selected" ? tr("ui.file_destination_hint") : "";
 			}
 			setDialogError("#entry-error", "");
 			setDisabled("#entry-confirm", false);
@@ -671,9 +693,9 @@
 			var value = "";
 			if (item) {
 				if (mode === "copy") {
-					value = item.path + ".copy";
+					value = fileBase(item.path) + ".copy";
 				} else if (mode === "move") {
-					value = item.path;
+					value = fileBase(item.path);
 				} else {
 					value = item.name || fileBase(item.path);
 				}
@@ -702,37 +724,46 @@
 			var token = ++entryRequest;
 			var nameInput = $("#entry-name");
 			var entryName = nameInput ? nameInput.value.trim() : "";
-			setDisabled("#entry-confirm", true);
 			var mode = entry.mode;
+			setDialogError("#entry-error", "");
+			if (entryName === "") {
+				setDialogError("#entry-error", tr("ui.file_entry_required"));
+				if (nameInput) {
+					nameInput.focus();
+				}
+				return;
+			}
+			setDisabled("#entry-confirm", true);
 			var successKey;
 			var request;
 			if (mode === "rename") {
 				successKey = "ui.file_renamed";
 				request = api(instancePath(instanceName, "/files/rename"), {
 					method: "POST",
-					body: JSON.stringify({ from: entry.path, to: fileJoin(fileParent(entry.path), entryName) })
+					body: JSON.stringify({ from: entry.path, to: resolveEntryPath(fileParent(entry.path), entryName) })
 				});
 			} else if (mode === "copy" || mode === "move") {
 				successKey = mode === "copy" ? "ui.file_copied" : "ui.file_moved";
 				request = api(instancePath(instanceName, mode === "copy" ? "/files/copy" : "/files/rename"), {
 					method: "POST",
-					body: JSON.stringify({ from: entry.path, to: entryName })
+					body: JSON.stringify({ from: entry.path, to: resolveEntryPath(files.path, entryName) })
 				});
 			} else if (mode === "copy-selected" || mode === "move-selected") {
 				var copying = mode === "copy-selected";
 				successKey = copying ? "ui.file_copied" : "ui.file_moved";
 				var endpoint = instancePath(instanceName, copying ? "/files/copy" : "/files/rename");
+				var targetDir = resolveEntryPath(files.path, entryName);
 				request = runSequential(entry.paths, function (path) {
 					return api(endpoint, {
 						method: "POST",
-						body: JSON.stringify({ from: path, to: fileJoin(entryName, fileBase(path)) })
+						body: JSON.stringify({ from: path, to: fileJoin(targetDir, fileBase(path)) })
 					});
 				});
 			} else {
 				successKey = "ui.file_created";
 				request = api(instancePath(instanceName, "/files"), {
 					method: "POST",
-					body: JSON.stringify({ path: fileJoin(files.path, entryName), kind: entry.kind })
+					body: JSON.stringify({ path: resolveEntryPath(files.path, entryName), kind: entry.kind })
 				});
 			}
 			request
